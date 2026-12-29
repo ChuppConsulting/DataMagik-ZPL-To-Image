@@ -6,10 +6,22 @@ change the API.
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-29
+
 ### Added
 - Pushing a version tag publishes a GitHub release with `zpl2png` builds
   for Linux, macOS and Windows (amd64 and arm64) and the CHANGELOG notes
   for that version.
+
+### Fixed
+- Sizes declared by PCX graphics and `~DB` font characters are checked before
+  they are used, as PNG and BMP sizes already were. Oversized ones are refused
+  with a warning.
+- A printer stores at most 256 MiB of decoded graphics, fonts and other
+  downloads. Further downloads are refused with a warning.
+- The 64-megapixel bitmap limit counts each row's width rounded up to a
+  multiple of 64 dots, the memory it takes.
+- `~DB` characters with codes above U+10FFFF are ignored.
 
 ## [0.3.3] - 2026-10-31
 

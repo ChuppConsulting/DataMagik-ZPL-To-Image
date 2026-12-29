@@ -17,6 +17,27 @@ type object struct {
 	scalable *font.Scalable
 	bitmapFt *font.Downloaded
 	raw      []byte
+	size     int // bytes counted against maxStored, set by storage.set
+}
+
+// maxStored bounds the bytes of graphics, fonts and other downloads a printer
+// keeps. A download of a few bytes can decode to megabytes, so without it a
+// short stream of them could exhaust memory. Real printers have far less.
+const maxStored = 256 << 20
+
+// bytes is the memory the object's decoded data takes. Stored formats refer
+// to the ZPL they came from and count as nothing.
+func (o *object) bytes() int {
+	n := len(o.raw)
+	if o.graphic != nil {
+		n += 8 * len(o.graphic.Pix)
+	}
+	if o.bitmapFt != nil {
+		for _, g := range o.bitmapFt.Glyphs {
+			n += 8 * len(g.Bm.Pix)
+		}
+	}
+	return n
 }
 
 // storage models the printer drives (R:, E:, B:, A:, Z:). Names are
@@ -25,6 +46,7 @@ type storage struct {
 	objects map[string]*object
 	// alias maps a drive letter to another (^CM).
 	alias map[byte]byte
+	used  int // total size of objects
 }
 
 func newStorage() *storage {
@@ -56,10 +78,30 @@ func (s *storage) normalize(name, defExt string) string {
 	return drive + ":" + name
 }
 
-func (s *storage) put(name, defExt string, o *object) string {
-	key := s.normalize(name, defExt)
+// put stores o, and reports false when the printer's memory is full.
+func (s *storage) put(name, defExt string, o *object) bool {
+	return s.set(s.normalize(name, defExt), o)
+}
+
+func (s *storage) set(key string, o *object) bool {
+	old := 0
+	if p, ok := s.objects[key]; ok {
+		old = p.size
+	}
+	o.size = o.bytes()
+	if o.size > 0 && s.used-old+o.size > maxStored {
+		return false
+	}
+	s.used += o.size - old
 	s.objects[key] = o
-	return key
+	return true
+}
+
+func (s *storage) remove(key string) {
+	if o, ok := s.objects[key]; ok {
+		s.used -= o.size
+		delete(s.objects, key)
+	}
 }
 
 // get looks name up on its drive and then, like the printer's search of
@@ -103,7 +145,7 @@ func (s *storage) match(pattern, defExt string) []string {
 // delete removes objects matching a pattern with * and ? wildcards.
 func (s *storage) delete(pattern, defExt string) {
 	for _, k := range s.match(pattern, defExt) {
-		delete(s.objects, k)
+		s.remove(k)
 	}
 }
 
@@ -134,8 +176,9 @@ func (s *storage) transfer(src, dst string) int {
 			dExt = ext
 		}
 		cp := *s.objects[k]
-		s.objects[dDrive+":"+name+"."+dExt] = &cp
-		n++
+		if s.set(dDrive+":"+name+"."+dExt, &cp) {
+			n++
+		}
 	}
 	return n
 }
@@ -144,7 +187,7 @@ func (s *storage) transfer(src, dst string) int {
 func (s *storage) deleteGraphics() {
 	for _, k := range s.sortedKeys() {
 		if strings.HasSuffix(k, ".GRF") {
-			delete(s.objects, k)
+			s.remove(k)
 		}
 	}
 }

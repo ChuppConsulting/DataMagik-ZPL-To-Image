@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"fmt"
 	"image"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/dchupp/DataMagik-ZPL-To-Image/internal/bitmap"
 	"github.com/dchupp/DataMagik-ZPL-To-Image/internal/compress"
@@ -33,7 +35,7 @@ func cmdDG(f *format, c lexer.Command, _ params) error {
 	if err != nil {
 		f.pr.warn(c, "%v", err)
 	}
-	f.pr.st.put(ps.str(0), "GRF", &object{graphic: rowsMask(raw, row)})
+	f.pr.put(c, ps.str(0), "GRF", &object{graphic: rowsMask(raw, row)})
 	return nil
 }
 
@@ -73,21 +75,21 @@ func cmdDY(f *format, c lexer.Command, _ params) error {
 			f.pr.warn(c, "PNG: %v", err)
 			return nil
 		}
-		f.pr.st.put(withExt(name, "PNG"), "PNG", &object{graphic: bitmap.FromImage(img), raw: raw})
+		f.pr.put(c, withExt(name, "PNG"), "PNG", &object{graphic: bitmap.FromImage(img), raw: raw})
 	case "B", "BMP":
 		img, err := bitmap.DecodeBMP(raw)
 		if err != nil {
 			f.pr.warn(c, "BMP: %v", err)
 			return nil
 		}
-		f.pr.st.put(withExt(name, "BMP"), "BMP", &object{graphic: bitmap.FromImage(img), raw: raw})
+		f.pr.put(c, withExt(name, "BMP"), "BMP", &object{graphic: bitmap.FromImage(img), raw: raw})
 	case "X", "PCX":
 		img, err := decodePCX(raw)
 		if err != nil {
 			f.pr.warn(c, "PCX: %v", err)
 			return nil
 		}
-		f.pr.st.put(withExt(name, "PCX"), "PCX", &object{graphic: bitmap.FromImage(img), raw: raw})
+		f.pr.put(c, withExt(name, "PCX"), "PCX", &object{graphic: bitmap.FromImage(img), raw: raw})
 	case "T", "E", "TTF", "TTE", "OTF":
 		x := map[string]string{"T": "TTF", "E": "TTE"}[ext]
 		if x == "" {
@@ -98,15 +100,15 @@ func cmdDY(f *format, c lexer.Command, _ params) error {
 			f.pr.warn(c, "%v", err)
 			return nil
 		}
-		f.pr.st.put(withExt(name, x), x, &object{scalable: s, raw: raw})
+		f.pr.put(c, withExt(name, x), x, &object{scalable: s, raw: raw})
 	case "G", "GRF", "":
 		if row <= 0 {
 			f.pr.warn(c, "missing bytes per row")
 			return nil
 		}
-		f.pr.st.put(withExt(name, "GRF"), "GRF", &object{graphic: rowsMask(raw, row)})
+		f.pr.put(c, withExt(name, "GRF"), "GRF", &object{graphic: rowsMask(raw, row)})
 	default:
-		f.pr.st.put(withExt(name, ext), ext, &object{raw: raw})
+		f.pr.put(c, withExt(name, ext), ext, &object{raw: raw})
 	}
 	return nil
 }
@@ -131,10 +133,10 @@ func downloadTTF(f *format, c lexer.Command) error {
 	s, err := font.ParseScalable(raw)
 	if err != nil {
 		f.pr.warn(c, "%v", err)
-		f.pr.st.put(ps.str(0), "FNT", &object{raw: raw})
+		f.pr.put(c, ps.str(0), "FNT", &object{raw: raw})
 		return nil
 	}
-	f.pr.st.put(ps.str(0), "FNT", &object{scalable: s, raw: raw})
+	f.pr.put(c, ps.str(0), "FNT", &object{scalable: s, raw: raw})
 	return nil
 }
 
@@ -142,7 +144,7 @@ func downloadTTF(f *format, c lexer.Command) error {
 // using it fall back to font 0.
 func cmdDS(f *format, c lexer.Command, _ params) error {
 	ps, data := splitHead(c, 2)
-	f.pr.st.put(ps.str(0), "FNT", &object{raw: compress.DecodeHex(data)})
+	f.pr.put(c, ps.str(0), "FNT", &object{raw: compress.DecodeHex(data)})
 	f.pr.warn(c, "Intellifont data cannot be rendered; font 0 will be used")
 	return nil
 }
@@ -150,7 +152,7 @@ func cmdDS(f *format, c lexer.Command, _ params) error {
 // ~DEd:o.x,s,data: encoding table.
 func cmdDE(f *format, c lexer.Command, _ params) error {
 	ps, data := splitHead(c, 2)
-	f.pr.st.put(ps.str(0), "DAT", &object{raw: compress.DecodeHex(data)})
+	f.pr.put(c, ps.str(0), "DAT", &object{raw: compress.DecodeHex(data)})
 	return nil
 }
 
@@ -175,22 +177,31 @@ func cmdDB(f *format, c lexer.Command, _ params) error {
 		Space:  ps.int(5, 0),
 		Glyphs: map[rune]font.DownloadedGlyph{},
 	}
+	pixels, skipped := 0, 0
 	for _, chunk := range strings.Split(data, "#")[1:] {
 		fields := strings.SplitN(chunk, ".", 7)
 		if len(fields) < 7 {
 			continue
 		}
 		code, err := strconv.ParseUint(strings.TrimSpace(fields[0]), 16, 32)
-		if err != nil {
+		if err != nil || code > unicode.MaxRune {
 			continue
 		}
 		num := func(i int) int { v, _ := strconv.Atoi(strings.TrimSpace(fields[i])); return v }
 		h, w, x, y, adv := num(1), num(2), num(3), num(4), num(5)
+		// The sizes are whatever the download claims, so the font as a whole
+		// is held to one bitmap's worth of pixels.
+		w, h = max(w, 0), max(h, 0)
+		if !bitmap.Fits(w, h) || pixels+(w+63)/64*64*h > bitmap.MaxPixels {
+			skipped++
+			continue
+		}
+		pixels += (w + 63) / 64 * 64 * h
 		hex := strings.NewReplacer("O", "0", "o", "0").Replace(fields[6])
 		bits := compress.DecodeHex(hex)
 		rowBytes := (w + 7) / 8
 		bm := bitmap.New(w, h)
-		for yy := 0; yy < h; yy++ {
+		for yy := 0; w > 0 && yy < h && yy*rowBytes < len(bits); yy++ {
 			for xx := 0; xx < w; xx++ {
 				i := yy*rowBytes + xx/8
 				if i < len(bits) && bits[i]&(0x80>>(xx%8)) != 0 {
@@ -201,7 +212,10 @@ func cmdDB(f *format, c lexer.Command, _ params) error {
 		// y is the offset from the baseline up to the bitmap top.
 		d.Glyphs[rune(code)] = font.DownloadedGlyph{Bm: bm, X: x, Y: d.Ascent - y, Adv: adv}
 	}
-	f.pr.st.put(ps.str(0), "FNT", &object{bitmapFt: d})
+	if skipped > 0 {
+		f.pr.warn(c, "%d character(s) skipped: the font is too large", skipped)
+	}
+	f.pr.put(c, ps.str(0), "FNT", &object{bitmapFt: d})
 	return nil
 }
 
@@ -219,7 +233,23 @@ func decodePCX(b []byte) (image.Image, error) {
 	if w <= 0 || h <= 0 || stride <= 0 || planes <= 0 {
 		return nil, errPCX
 	}
+	// Check the header's sizes before allocating for them: a few bytes of PCX
+	// can declare gigabytes.
+	need := w // bytes per plane and row
+	switch {
+	case bpp == 1 && planes == 1:
+		need = (w + 7) / 8
+	case bpp == 8 && (planes == 1 || planes == 3 || planes == 4):
+	default:
+		return nil, errPCX
+	}
+	if stride < need {
+		return nil, errPCX
+	}
 	lineLen := stride * planes
+	if !bitmap.Fits(w, h) || h > compress.MaxBytes/lineLen {
+		return nil, fmt.Errorf("%w: %dx%d", bitmap.ErrImageTooLarge, w, h)
+	}
 	buf := make([]byte, 0, lineLen*h)
 	for i := 128; i < len(b) && len(buf) < lineLen*h; {
 		v := b[i]
