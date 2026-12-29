@@ -1,0 +1,43 @@
+name: Require Human Review Comment
+
+# A maintainer records what they checked before a change is merged. Anyone can
+# comment on a public repository, so only maintainers' comments count.
+# Submitting a review runs this again; after a plain comment, re-run the job.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+  pull_request_review:
+    types: [submitted, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  human-review:
+    name: Require Human Review Comment
+    if: github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Look for a maintainer's review or comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          filter='.[]
+            | select(.user.type == "User")
+            | select(.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))
+            | select((.body // "" | gsub("^\\s+|\\s+$"; "") | length) >= 15)
+            | .id'
+          found="$(gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments?per_page=100" --jq "$filter"
+                   gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/reviews?per_page=100" --jq "$filter")"
+          if [ -n "$found" ]; then
+            echo "Found a maintainer's review or comment."
+            exit 0
+          fi
+          echo "::error::A maintainer needs to leave a review or comment (15 characters or more) saying what they checked."
+          exit 1

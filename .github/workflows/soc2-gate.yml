@@ -1,0 +1,51 @@
+name: SOC 2 Gate
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-review:
+    name: Dependency Review
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Block new high or critical vulnerable dependencies
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+
+  migration-rollback:
+    name: SOC 2 Migration Rollback Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Require a rollback note when database migrations change
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          files="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+          changed="$(printf '%s\n' "$files" | grep -E '(^|/)migrations/|\.sql$' || true)"
+          if [ -z "$changed" ]; then
+            echo "No database migrations changed."
+            exit 0
+          fi
+          printf 'Changed migrations:\n%s\n' "$changed"
+          body="$(printf '%s' "${PR_BODY:-}" | perl -0777 -pe 's/<!--.*?-->//gs')"
+          if printf '%s' "$body" | grep -Ei 'rollback[[:space:]:]+.{8,}' >/dev/null; then
+            echo "Found a rollback plan."
+            exit 0
+          fi
+          echo "::error::Add a short rollback plan to the description, for example 'Rollback: revert the commit and run the down migration'."
+          exit 1
