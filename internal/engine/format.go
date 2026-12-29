@@ -229,7 +229,9 @@ func (f *format) finish() (*bitmap.Bitmap, error) {
 	}
 	f.pr.bg = retained
 	if f.store != "" {
-		f.pr.st.put(f.store, "GRF", &object{graphic: canvas.Clone()})
+		if !f.pr.st.put(f.store, "GRF", &object{graphic: canvas.Clone()}) {
+			f.pr.warnings = append(f.pr.warnings, Warning{Command: "^IS", Message: "not stored: the printer's memory is full"})
+		}
 	}
 	if f.noPrint || (f.store != "" && !f.storePrint) {
 		return nil, nil

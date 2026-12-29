@@ -24,9 +24,17 @@ type Bitmap struct {
 // drop content (the label canvas) check Fits first.
 const MaxPixels = 64 << 20
 
-// Fits reports whether a w×h bitmap is within MaxPixels.
+// Fits reports whether a w×h bitmap is within MaxPixels. Rows are stored in
+// whole 64-bit words, so the width counts rounded up to one: otherwise a
+// one-dot-wide bitmap would take 64 times the memory of a square one.
 func Fits(w, h int) bool {
-	return w >= 0 && h >= 0 && (w == 0 || h <= MaxPixels/w)
+	if w < 0 || h < 0 {
+		return false
+	}
+	if w == 0 || h == 0 {
+		return true
+	}
+	return w <= MaxPixels && h <= MaxPixels/((w+63)/64*64)
 }
 
 // New returns a white bitmap. Negative sizes are treated as zero, and

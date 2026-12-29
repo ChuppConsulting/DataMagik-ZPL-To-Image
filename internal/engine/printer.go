@@ -158,6 +158,13 @@ func (pr *Printer) warn(c lexer.Command, format string, args ...any) {
 	pr.warnings = append(pr.warnings, Warning{Offset: c.Offset, Command: c.Key(), Message: fmt.Sprintf(format, args...)})
 }
 
+// put stores a downloaded object, or warns that the printer's memory is full.
+func (pr *Printer) put(c lexer.Command, name, defExt string, o *object) {
+	if !pr.st.put(name, defExt, o) {
+		pr.warn(c, "not stored: the printer's memory is full")
+	}
+}
+
 // Run interprets a ZPL stream and passes each printed label to emit as
 // soon as it is rendered, so callers can stream any number of labels. An
 // error from emit stops processing and is returned.
